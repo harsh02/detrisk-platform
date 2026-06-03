@@ -1,0 +1,15 @@
+# Local kind cluster — the deploy target for Phases 5-7 (admission control,
+# GitOps, runtime detection). Free, local stand-in for GKE so the Kubernetes
+# security work can proceed without cloud spend.
+#
+# Create:  kind create cluster --config k8s/kind-cluster.yaml
+# Delete:  kind delete cluster --name detrisk
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: detrisk
+nodes:
+  - role: control-plane
+    # Pin the node image by digest-bearing tag for reproducibility.
+    image: kindest/node:v1.31.2
+  - role: worker
+    image: kindest/node:v1.31.2

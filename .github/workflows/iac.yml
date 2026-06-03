@@ -1,0 +1,117 @@
+# Infrastructure-as-Code security pipeline for the Terraform that defines the
+# DetRisk platform (GKE, Workload Identity Federation, IAM, networking).
+#
+# Two jobs:
+#   * iac-scan      — fmt + validate + Checkov (SARIF). Runs on every PR/push,
+#                     no cloud credentials needed. This is the always-on gate.
+#   * terraform-plan — authenticates to GCP via Workload Identity Federation
+#                     (keyless OIDC) and runs `terraform plan`. Dormant until the
+#                     GCP_* repo variables are set, so it's safe with no account.
+#
+# Reuses the app pipeline's hardening conventions: SHA-pinned actions,
+# Harden-Runner egress audit, least-privilege per-job permissions.
+
+name: iac
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: iac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # --- Always-on: format, validate, security-scan the Terraform --------------
+  iac-scan:
+    name: IaC scan (fmt, validate, Checkov)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # upload Checkov SARIF
+    steps:
+      - name: Harden runner (audit egress)
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform fmt (check)
+        run: terraform -chdir=terraform fmt -check -recursive
+
+      # validate needs init; -backend=false avoids needing the GCS bucket.
+      - name: Terraform init (no backend) + validate
+        run: |
+          terraform -chdir=terraform init -backend=false -no-color
+          terraform -chdir=terraform validate -no-color
+
+      - name: Checkov IaC scan
+        uses: bridgecrewio/checkov-action@6772af193d58e46738c9401a4ca9c1f39de0fec8 # master
+        with:
+          directory: terraform
+          framework: terraform
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+          soft_fail: false   # documented skips mean a real failure should block
+
+      - name: Upload Checkov SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@d77b13a0df3134d64a457ea9003f600b09fa1c8a # v3
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
+  # --- Gated: plan against real GCP via keyless WIF --------------------------
+  # Runs only once GCP_WIF_PROVIDER + GCP_DEPLOYER_SA + GCP_PROJECT_ID repo
+  # variables are configured. Until then it is skipped — no account required.
+  terraform-plan:
+    name: Terraform plan (GCP via WIF)
+    needs: iac-scan
+    if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write          # OIDC token for Workload Identity Federation
+    steps:
+      - name: Harden runner (audit egress)
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      # Keyless auth: exchanges the GitHub OIDC token for short-lived GCP creds.
+      # No service-account JSON key anywhere.
+      - name: Authenticate to GCP (Workload Identity Federation)
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform init + plan
+        run: |
+          terraform -chdir=terraform init \
+            -backend-config="bucket=${{ vars.GCP_TF_STATE_BUCKET }}" -no-color
+          terraform -chdir=terraform plan -no-color \
+            -var="project_id=${{ vars.GCP_PROJECT_ID }}"

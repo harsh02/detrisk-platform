@@ -1,0 +1,49 @@
+# ---------------------------------------------------------------------------
+# Terraform — NEVER commit state or variable files. State contains secrets in
+# plaintext (IPs, generated passwords, SA details); tfvars often hold inputs
+# you don't want public. State lives in the GCS remote backend instead.
+# ---------------------------------------------------------------------------
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+crash.log
+crash.*.log
+
+# Variable files (commit only the *.example templates)
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Terraform working dirs / caches / lock isn't secret but plugins are large
+.terraform/
+.terraform.lock.hcl
+.terraformrc
+terraform.rc
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Plan output (can contain sensitive values)
+*.tfplan
+plan.out
+tfplan
+
+# ---------------------------------------------------------------------------
+# Cloud credentials — belt-and-suspenders (WIF means we shouldn't have these,
+# but never let a stray key file get committed)
+# ---------------------------------------------------------------------------
+*.json.key
+*-sa-key.json
+gcp-*.json
+service-account*.json
+credentials.json
+.gcp/
+kubeconfig
+*kubeconfig*
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
