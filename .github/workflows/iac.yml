@@ -95,7 +95,11 @@ jobs:
       - name: Checkov Kubernetes scan
         uses: bridgecrewio/checkov-action@6772af193d58e46738c9401a4ca9c1f39de0fec8 # master
         with:
-          directory: k8s/base,k8s/policies
+          # Scan the whole k8s tree and exclude demo/, which holds deliberately-
+          # insecure pods used as negative admission-control tests. (The action's
+          # `directory` input is a single path, not a comma list.)
+          directory: k8s
+          skip_path: k8s/demo
           framework: kubernetes
           output_format: cli,sarif
           output_file_path: console,checkov-k8s.sarif
