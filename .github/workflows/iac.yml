@@ -71,7 +71,46 @@ jobs:
         uses: github/codeql-action/upload-sarif@d77b13a0df3134d64a457ea9003f600b09fa1c8a # v3
         with:
           sarif_file: checkov.sarif
-          category: checkov
+          category: checkov-terraform
+
+  # --- Kubernetes manifest + policy security scan ----------------------------
+  # Scans the hardened workload manifests and Kyverno policies. The demo/ dir is
+  # excluded on purpose — it holds deliberately-insecure pods used as negative
+  # admission-control tests, so flagging them would be noise.
+  k8s-scan:
+    name: K8s manifest scan (Checkov)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Harden runner (audit egress)
+        uses: step-security/harden-runner@ab7a9404c0f3da075243ca237b5fac12c98deaa5 # v2
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Checkov Kubernetes scan
+        uses: bridgecrewio/checkov-action@6772af193d58e46738c9401a4ca9c1f39de0fec8 # master
+        with:
+          # Scan the whole k8s tree and exclude demo/, which holds deliberately-
+          # insecure pods used as negative admission-control tests. (The action's
+          # `directory` input is a single path, not a comma list.)
+          directory: k8s
+          skip_path: k8s/demo
+          framework: kubernetes
+          output_format: cli,sarif
+          output_file_path: console,checkov-k8s.sarif
+          soft_fail: false
+
+      - name: Upload Checkov k8s SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@d77b13a0df3134d64a457ea9003f600b09fa1c8a # v3
+        with:
+          sarif_file: checkov-k8s.sarif
+          category: checkov-k8s
 
   # --- Gated: plan against real GCP via keyless WIF --------------------------
   # Runs only once GCP_WIF_PROVIDER + GCP_DEPLOYER_SA + GCP_PROJECT_ID repo

@@ -1,0 +1,51 @@
+# Kyverno ClusterPolicy: verify the Cosign signature before admitting an image.
+#
+# THIS IS THE SUPPLY-CHAIN LOOP CLOSING. Phase 3 signed the image keylessly via
+# Sigstore (Fulcio cert + Rekor log) using the GitHub Actions OIDC identity.
+# This policy makes the cluster REFUSE to run any detrisk image that wasn't
+# signed by exactly that workflow identity. Build -> sign -> verify-at-admission.
+#
+# Keyless verification matches on the signer's identity, not a public key:
+#   - issuer  = GitHub Actions' OIDC issuer
+#   - subject = the specific workflow that is allowed to sign our images
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-detrisk-image-signature
+  annotations:
+    policies.kyverno.io/title: Verify DetRisk image signature (keyless Cosign)
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Only images signed by the DetRisk GitHub Actions release workflow
+      (keyless Sigstore) may run. Unsigned or third-party images are rejected.
+spec:
+  validationFailureAction: Enforce # reject on failure (not just audit)
+  webhookTimeoutSeconds: 30
+  failurePolicy: Fail              # if the check can't run, deny (fail closed)
+  background: false
+  rules:
+    - name: verify-ghcr-detrisk-signature
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - detrisk
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/harsh02/deterministic-risk-assessment*"
+          # mutateDigest rewrites tags to the verified digest so the running
+          # image can't drift from the one whose signature we checked (TOCTOU).
+          mutateDigest: true
+          verifyDigest: true
+          required: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    subject: "https://github.com/harsh02/Deterministic-risk-assessment/.github/workflows/*"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"

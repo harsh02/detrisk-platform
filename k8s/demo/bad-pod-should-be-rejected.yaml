@@ -1,0 +1,20 @@
+# DEMO (negative test): this pod violates the baseline Kyverno policies AND the
+# namespace's Pod Security "restricted" profile on purpose. Applying it MUST be
+# rejected at admission. It is not part of the deployment — it's evidence the
+# guardrails actually block bad workloads.
+#
+#   kubectl apply -f k8s/demo/bad-pod-should-be-rejected.yaml   # expect: denied
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bad-pod
+  namespace: detrisk
+spec:
+  containers:
+    - name: bad
+      image: nginx:latest # violates: disallow-latest-tag + unsigned (not our image)
+      securityContext:
+        privileged: true # violates: restricted PSS + privilege escalation
+        allowPrivilegeEscalation: true
+        runAsUser: 0 # violates: runAsNonRoot
+      # violates: require-resource-limits (no limits set)

@@ -1,0 +1,82 @@
+# Network policy: default-deny, then explicit allow.
+#
+# By default Kubernetes has a FLAT network — every pod can reach every other
+# pod and the internet. That makes lateral movement trivial for a compromised
+# workload. We invert it: deny all ingress and egress for DetRisk pods, then
+# open only the minimum the app needs.
+#
+# NOTE: NetworkPolicy requires a CNI that enforces it. kind's default CNI does
+# NOT — so on kind these are declarative/intent (and CI-validated) but not
+# enforced at runtime. On GKE Autopilot (Dataplane V2) they ARE enforced. This
+# is called out honestly; the manifests are correct for a real cluster.
+---
+# 1. Default-deny: selects all DetRisk pods, allows nothing (no ingress/egress
+#    rules = everything denied). This is the baseline the allow-rules punch
+#    through.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: detrisk
+  labels:
+    app.kubernetes.io/part-of: detrisk
+spec:
+  podSelector: {} # all pods in the namespace
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# 2. Allow DNS egress only (to kube-dns in kube-system). Without this, the app
+#    can't resolve any hostname. Scoped to UDP/TCP 53 to the DNS pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: detrisk
+  labels:
+    app.kubernetes.io/part-of: detrisk
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: detrisk
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 3. Allow HTTPS egress to the internet (port 443 only) for the threat-intel
+#    feed sync. Deliberately NOT 0.0.0.0 on all ports — egress is constrained to
+#    443 so a compromised pod can't exfiltrate over arbitrary ports. (Egress is
+#    blocked to the cluster-internal ranges to prevent internal pivoting.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-https-egress
+  namespace: detrisk
+  labels:
+    app.kubernetes.io/part-of: detrisk
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: detrisk
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8      # cluster/private ranges — no internal pivoting
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
