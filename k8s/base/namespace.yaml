@@ -1,0 +1,22 @@
+# Dedicated namespace for DetRisk, with Pod Security Standards enforced at the
+# namespace level. The "restricted" profile is Kubernetes' built-in, strictest
+# policy floor — the API server REJECTS any pod that runs as root, allows
+# privilege escalation, mounts host paths, uses host namespaces, etc.
+#
+# Three modes are set:
+#   enforce → block non-compliant pods (hard gate)
+#   audit   → record violations in the audit log
+#   warn    → return a warning to the user applying the manifest
+# Pinning the version makes the policy reproducible across cluster upgrades.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: detrisk
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.31
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.31
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.31
+    app.kubernetes.io/part-of: detrisk

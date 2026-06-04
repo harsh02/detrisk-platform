@@ -1,0 +1,96 @@
+# Hardened Deployment for DetRisk.
+#
+# NOTE on app shape: DetRisk is an interactive CLI, not a long-running server.
+# A Deployment wants a process that stays up, so we run it with stdin/tty held
+# open (it sits at its prompt) purely so there is a realistic, running workload
+# to apply and demonstrate the security controls against. In a real system a
+# CLI like this would be a Job/CronJob or be refactored into a service — the
+# Deployment here is the vehicle for the Kubernetes *security* lesson.
+#
+# Every field in securityContext is a deliberate hardening control. Together
+# they satisfy the namespace's Pod Security "restricted" profile AND go further.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: detrisk
+  namespace: detrisk
+  labels:
+    app.kubernetes.io/name: detrisk
+    app.kubernetes.io/part-of: detrisk
+  annotations:
+    # Checkov triage (documented + justified — same discipline as # nosec):
+    # CKV_K8S_40: UID is 1001 (non-root) because that's the user baked into the
+    #   signed Phase 3 image; raising it >10000 here would mismatch the image and
+    #   break the run. Non-root is the enforced control; the value is fixed by
+    #   the artifact we verify the signature of.
+    # CKV_K8S_8 / CKV_K8S_9: DetRisk is an interactive CLI with no health/readiness
+    #   endpoint or socket to probe, so liveness/readiness probes don't apply.
+    checkov.io/skip1: CKV_K8S_40=UID fixed at 1001 by the signed Phase 3 image; non-root enforced
+    checkov.io/skip2: CKV_K8S_8=interactive CLI, no health endpoint to probe
+    checkov.io/skip3: CKV_K8S_9=interactive CLI, no readiness endpoint to probe
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: detrisk
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: detrisk
+    spec:
+      serviceAccountName: detrisk
+      automountServiceAccountToken: false
+
+      # Pod-level security context.
+      securityContext:
+        runAsNonRoot: true          # refuse to run as uid 0
+        runAsUser: 1001             # the non-root user baked into the Phase 3 image
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault      # syscall filtering (block dangerous syscalls)
+
+      containers:
+        - name: detrisk
+          # Image is referenced by IMMUTABLE DIGEST, not a mutable tag — the
+          # same supply-chain principle as pinning actions/base images, and it
+          # is the exact digest Phase 3 signed (verified at admission in Phase 5
+          # by the Kyverno verifyImages policy).
+          image: ghcr.io/harsh02/deterministic-risk-assessment@sha256:f65955823ee4ca80fa084193668b4c768bd5711171e2399825474330d9ff39cc
+
+          # Keep the interactive CLI process alive (see NOTE above).
+          stdin: true
+          tty: true
+
+          # Container-level security context (most controls live here).
+          securityContext:
+            allowPrivilegeEscalation: false  # no setuid/gaining new privileges
+            privileged: false                # not a privileged container
+            readOnlyRootFilesystem: true     # container cannot write to its own FS
+            runAsNonRoot: true
+            runAsUser: 1001
+            capabilities:
+              drop: ["ALL"]                  # drop every Linux capability
+
+          # Resource bounds: prevents a runaway/compromised pod from starving
+          # the node (a DoS control), and is required by best practice.
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+
+          # readOnlyRootFilesystem means the app cannot write anywhere unless we
+          # mount writable space explicitly. Give it a tmpfs scratch dir instead
+          # of opening the whole filesystem back up.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

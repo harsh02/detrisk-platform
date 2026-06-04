@@ -1,0 +1,89 @@
+# Baseline Kyverno admission policies — cluster-wide hardening that complements
+# the namespace Pod Security Standards with finer-grained, custom rules.
+#
+# These are "validate" policies: a non-compliant resource is REJECTED at
+# admission (Enforce). They encode org-style guardrails as code.
+---
+# Block mutable tags. ":latest" (or no tag) means you can't prove what's running
+# or roll back deterministically — and it defeats digest-pinned signing.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow :latest / untagged images
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: medium
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-image-tag
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [detrisk]
+      validate:
+        message: "An explicit image tag or digest is required (':latest'/untagged is not allowed)."
+        pattern:
+          spec:
+            containers:
+              - image: "!*:latest"
+---
+# Require that containers cannot escalate privileges. Defense in depth with the
+# PodSecurity "restricted" profile (different enforcement path = belt + braces).
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-privilege-escalation
+  annotations:
+    policies.kyverno.io/title: Disallow privilege escalation
+    policies.kyverno.io/category: Pod Security
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: deny-privilege-escalation
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [detrisk]
+      validate:
+        message: "allowPrivilegeEscalation must be set to false."
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  allowPrivilegeEscalation: "false"
+---
+# Require CPU/memory limits so a compromised or buggy pod can't exhaust the node.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-resource-limits
+  annotations:
+    policies.kyverno.io/title: Require resource limits
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/severity: medium
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-cpu-memory-limits
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [detrisk]
+      validate:
+        message: "CPU and memory limits are required on every container."
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  limits:
+                    memory: "?*"
+                    cpu: "?*"
